@@ -1,4 +1,6 @@
-from datetime import date
+from datetime import date, timedelta
+
+import pytest
 
 from sync.catalog import Movie
 from sync.config import Build, Config, Motor, Admissao
@@ -23,19 +25,19 @@ def _cfg(fileiras: tuple[str, ...]) -> Config:
 
 
 def _filme(id_, *, year=2000, runtime=100, theatrical=False, added="2020-01-01",
-           keywords=(), directors=(), genres=(), language="en") -> Movie:
+           keywords=(), directors=(), genres=(), language="en", cast=()) -> Movie:
     return Movie(
         id=id_, title=f"F{id_}", year=year, runtime=runtime,
         genres=tuple(genres), keywords=tuple(keywords),
         vote_average=7.0, vote_count=1000,
-        directors=tuple(directors), cast=(), language=language,
+        directors=tuple(directors), cast=tuple(cast), language=language,
         track="acervo", theatrical=theatrical, added=added,
     )
 
 
 def _ctx(
     catalogo, perfil, fileiras, *,
-    scores=None, affinities=None, qualities=None, gosto=None,
+    scores=None, affinities=None, qualities=None, gosto=None, hoje=HOJE,
 ) -> Contexto:
     scores = scores or {i: 0.5 for i in catalogo}
     afinidades = affinities if affinities is not None else dict(scores)
@@ -45,7 +47,7 @@ def _ctx(
         perfil=perfil,
         pontuacao=Scoring(scores=scores, affinities=afinidades, qualities=qualidades),
         gosto=gosto or Taste(weights={}, n_ratings=40),
-        hoje=HOJE,
+        hoje=hoje,
         cfg=_cfg(fileiras),
         vibes={"fim do mundo": [900]},
         nomes={"director": {77: "Tarkovsky"}, "cast": {}},
@@ -139,19 +141,65 @@ def test_classicos_exige_25_anos_e_ausencia_no_perfil():
     assert fileiras[0].movie_ids == (1,)
 
 
-def test_diretor_usa_o_de_maior_peso_no_gosto():
-    catalogo = {
-        1: _filme(1, directors=(77,)),
-        2: _filme(2, directors=(88,)),
-        3: _filme(3, directors=(77,)),
-    }
-    perfil = Profile(movies={3: Entry(seen=True, at="2026-08-01")})
-    gosto = Taste(weights={("director", 77): 2.0, ("director", 88): 0.1}, n_ratings=40)
+def _catalogo_de_pessoas(campo, curtidas, nao_curtidas=()):
+    """Para cada pessoa: um filme visto (curtido ou não) e três não vistos."""
+    catalogo, perfil = {}, {}
+    proximo = 1
+    for pessoa in (*curtidas, *nao_curtidas):
+        for n in range(4):
+            catalogo[proximo] = _filme(proximo, **{campo: (pessoa,)})
+            if n == 0:
+                nota = 1 if pessoa in curtidas else None
+                perfil[proximo] = Entry(seen=True, rating=nota, at="2026-08-01")
+            proximo += 1
+    return catalogo, Profile(movies=perfil)
 
-    fileiras = montar_fileiras(_ctx(catalogo, perfil, ("diretor",), gosto=gosto))
 
-    assert fileiras[0].movie_ids == (1,)
-    assert "Tarkovsky" in fileiras[0].title
+def _pessoas_por_dia(chave, campo, catalogo, perfil, dias):
+    escolhidas = []
+    for n in range(dias):
+        ctx = _ctx(catalogo, perfil, (chave,), hoje=HOJE + timedelta(days=n))
+        (fileira,) = montar_fileiras(ctx)
+        (pessoa,) = getattr(catalogo[fileira.movie_ids[0]], campo)
+        escolhidas.append(pessoa)
+    return escolhidas
+
+
+@pytest.mark.parametrize(("chave", "campo", "atributo"), [
+    ("diretor", "directors", "directors"),
+    ("ator", "cast", "cast"),
+])
+def test_pessoa_do_dia_vem_dos_curtidos_e_nunca_repete_a_de_ontem(chave, campo, atributo):
+    catalogo, perfil = _catalogo_de_pessoas(campo, (11, 12, 13, 14, 15), nao_curtidas=(90,))
+
+    escolhidas = _pessoas_por_dia(chave, atributo, catalogo, perfil, 30)
+
+    assert set(escolhidas) == {11, 12, 13, 14, 15}
+    assert all(ontem != hoje for ontem, hoje in zip(escolhidas, escolhidas[1:]))
+
+
+def test_pessoa_do_dia_alterna_mesmo_com_ids_de_mesma_paridade():
+    catalogo, perfil = _catalogo_de_pessoas("directors", (12, 14))
+
+    escolhidas = _pessoas_por_dia("diretor", "directors", catalogo, perfil, 6)
+
+    assert all(ontem != hoje for ontem, hoje in zip(escolhidas, escolhidas[1:]))
+
+
+def test_pessoa_com_menos_de_tres_filmes_para_mostrar_nao_vira_fileira():
+    catalogo = {i: _filme(i, directors=(77,)) for i in (1, 2, 3)}
+    perfil = Profile(movies={1: Entry(seen=True, rating=1, at="2026-08-01")})
+
+    assert montar_fileiras(_ctx(catalogo, perfil, ("diretor",))) == []
+
+
+def test_fileira_de_diretor_mostra_o_nome_e_so_os_nao_vistos():
+    catalogo, perfil = _catalogo_de_pessoas("directors", (77,))
+
+    (fileira,) = montar_fileiras(_ctx(catalogo, perfil, ("diretor",)))
+
+    assert fileira.title == "Mais de Tarkovsky"
+    assert set(fileira.movie_ids) == {2, 3, 4}
 
 
 def test_vibe_e_estavel_no_mesmo_dia_e_filtra_por_keyword():

@@ -16,6 +16,7 @@ DURACAO_CURTA = 100
 MIN_FILMES_PARA_DIMENSAO = 200
 LINGUAS_LOCAIS = frozenset({"en", "pt", "es"})
 IDADE_MINIMA_ANTIGO = 40
+MIN_FILMES_POR_PESSOA = 3
 
 
 @dataclass(frozen=True)
@@ -76,15 +77,6 @@ def _percentil(valores: list[float], fracao: float) -> float:
     ordenados = sorted(valores)
     indice = min(int(len(ordenados) * fracao), len(ordenados) - 1)
     return ordenados[indice]
-
-
-def _melhor_do_tipo(ctx: Contexto, tipo: str) -> object | None:
-    candidatos = {
-        valor: peso
-        for (t, valor), peso in ctx.gosto.weights.items()
-        if t == tipo and peso > 0
-    }
-    return max(candidatos, key=candidatos.get) if candidatos else None
 
 
 # --- as catorze fileiras ------------------------------------------------------
@@ -165,16 +157,42 @@ def _vibe(ctx: Contexto) -> tuple[str, tuple[int, ...]]:
     return f"Hoje a vibe é: {escolhida}", _ordenar(ctx, ids)
 
 
+def _pessoa_do_dia(ctx: Contexto, tipo: str, elegiveis: set[int]) -> int | None:
+    """Diretor ou ator de algum filme curtido, trocando a cada dia."""
+    dos_curtidos = {
+        pessoa
+        for i in ctx.perfil.liked_ids()
+        if i in ctx.catalogo
+        for pessoa in features_of(ctx.catalogo[i])[tipo]
+    }
+    filmes_por_pessoa = Counter(
+        pessoa
+        for i in elegiveis
+        for pessoa in set(features_of(ctx.catalogo[i])[tipo])
+        if pessoa in dos_curtidos
+    )
+    candidatas = sorted(
+        p for p, total in filmes_por_pessoa.items() if total >= MIN_FILMES_POR_PESSOA
+    )
+    if not candidatas:
+        return None
+
+    dia = ctx.hoje.toordinal()
+    # Ids pares em dias pares, ímpares nos ímpares: assim hoje nunca repete
+    # ontem, mesmo que a lista de curtidos tenha mudado entre um sync e outro.
+    grupo = [p for p in candidatas if p % 2 == dia % 2]
+    if grupo and len(grupo) < len(candidatas):
+        return grupo[(dia // 2) % len(grupo)]
+    return candidatas[dia % len(candidatas)]
+
+
 def _por_pessoa(ctx: Contexto, tipo: str, rotulo: str) -> tuple[str, tuple[int, ...]]:
-    pessoa = _melhor_do_tipo(ctx, tipo)
+    elegiveis = _elegiveis_para_descoberta(ctx)
+    pessoa = _pessoa_do_dia(ctx, tipo, elegiveis)
     if pessoa is None:
         return "", ()
 
-    ids = {
-        i
-        for i in _elegiveis_para_descoberta(ctx)
-        if pessoa in features_of(ctx.catalogo[i])[tipo]
-    }
+    ids = {i for i in elegiveis if pessoa in features_of(ctx.catalogo[i])[tipo]}
     nome = ctx.nomes.get(tipo, {}).get(pessoa, str(pessoa))
     return f"{rotulo} {nome}", _ordenar(ctx, ids)
 
