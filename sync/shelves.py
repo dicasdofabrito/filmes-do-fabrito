@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections import Counter
 from dataclasses import dataclass
 from datetime import date
@@ -16,7 +17,7 @@ DURACAO_CURTA = 100
 MIN_FILMES_PARA_DIMENSAO = 200
 LINGUAS_LOCAIS = frozenset({"en", "pt", "es"})
 IDADE_MINIMA_ANTIGO = 40
-MIN_FILMES_POR_PESSOA = 3
+MIN_FILMES_NO_SORTEIO = 3
 
 
 @dataclass(frozen=True)
@@ -79,6 +80,15 @@ def _percentil(valores: list[float], fracao: float) -> float:
     return ordenados[indice]
 
 
+def _sorteio_do_dia(ctx: Contexto, chave: str, opcoes):
+    """Uma opção por dia, em ordem embaralhada: estável ao longo do dia e,
+    enquanto a lista não mudar, sem repetir antes de passar por todas."""
+    ordem = sorted(
+        opcoes, key=lambda o: hashlib.sha256(f"{chave}:{o}".encode()).digest()
+    )
+    return ordem[ctx.hoje.toordinal() % len(ordem)]
+
+
 # --- as catorze fileiras ------------------------------------------------------
 
 
@@ -95,15 +105,11 @@ def _novos(ctx: Contexto) -> tuple[str, tuple[int, ...]]:
 
 
 def _similar(ctx: Contexto) -> tuple[str, tuple[int, ...]]:
-    curtidos = [
-        (ctx.perfil.movies[i].at, i)
-        for i in ctx.perfil.liked_ids()
-        if i in ctx.catalogo
-    ]
+    curtidos = ctx.perfil.liked_ids() & set(ctx.catalogo)
     if not curtidos:
         return "", ()
 
-    _, referencia = max(curtidos)
+    referencia = _sorteio_do_dia(ctx, "similar", curtidos)
     filme = ctx.catalogo[referencia]
     gosto = gosto_de_um_filme(filme, ctx.catalogo)
 
@@ -141,20 +147,25 @@ def _similar(ctx: Contexto) -> tuple[str, tuple[int, ...]]:
 
 
 def _vibe(ctx: Contexto) -> tuple[str, tuple[int, ...]]:
-    if not ctx.vibes:
+    por_keyword: dict[int, set[int]] = {}
+    for i in _elegiveis_para_descoberta(ctx):
+        for keyword in ctx.catalogo[i].keywords:
+            por_keyword.setdefault(keyword, set()).add(i)
+
+    filmes_por_vibe = {
+        nome: set().union(*(por_keyword.get(k, set()) for k in keywords))
+        for nome, keywords in ctx.vibes.items()
+    }
+    candidatas = [
+        nome
+        for nome, ids in filmes_por_vibe.items()
+        if len(ids) >= MIN_FILMES_NO_SORTEIO
+    ]
+    if not candidatas:
         return "", ()
 
-    # Semente na data: a vibe é sorteada, mas estável ao longo do dia.
-    nomes = sorted(ctx.vibes)
-    escolhida = nomes[ctx.hoje.toordinal() % len(nomes)]
-    alvo = set(ctx.vibes[escolhida])
-
-    ids = {
-        i
-        for i in _elegiveis_para_descoberta(ctx)
-        if alvo & set(ctx.catalogo[i].keywords)
-    }
-    return f"Hoje a vibe é: {escolhida}", _ordenar(ctx, ids)
+    escolhida = _sorteio_do_dia(ctx, "vibe", candidatas)
+    return f"Hoje a vibe é: {escolhida}", _ordenar(ctx, filmes_por_vibe[escolhida])
 
 
 def _pessoa_do_dia(ctx: Contexto, tipo: str, elegiveis: set[int]) -> int | None:
@@ -172,7 +183,7 @@ def _pessoa_do_dia(ctx: Contexto, tipo: str, elegiveis: set[int]) -> int | None:
         if pessoa in dos_curtidos
     )
     candidatas = sorted(
-        p for p, total in filmes_por_pessoa.items() if total >= MIN_FILMES_POR_PESSOA
+        p for p, total in filmes_por_pessoa.items() if total >= MIN_FILMES_NO_SORTEIO
     )
     if not candidatas:
         return None

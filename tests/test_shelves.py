@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import date, timedelta
 
 import pytest
@@ -203,14 +204,15 @@ def test_fileira_de_diretor_mostra_o_nome_e_so_os_nao_vistos():
 
 
 def test_vibe_e_estavel_no_mesmo_dia_e_filtra_por_keyword():
-    catalogo = {1: _filme(1, keywords=(900,)), 2: _filme(2, keywords=(1,))}
+    catalogo = {i: _filme(i, keywords=(900,)) for i in (1, 2, 3)}
+    catalogo[4] = _filme(4, keywords=(1,))
     ctx = _ctx(catalogo, Profile(), ("vibe",))
 
     primeira = montar_fileiras(ctx)[0]
     segunda = montar_fileiras(ctx)[0]
 
     assert primeira.title == segunda.title
-    assert primeira.movie_ids == (1,)
+    assert set(primeira.movie_ids) == {1, 2, 3}
 
 
 def test_fileira_vazia_e_omitida():
@@ -428,3 +430,46 @@ def test_similar_exclui_a_referencia_e_os_ja_vistos():
     fileiras = montar_fileiras(_ctx(catalogo, perfil, ("similar",)))
 
     assert fileiras[0].movie_ids == (3,)
+
+
+def test_similar_sorteia_a_referencia_entre_todos_os_curtidos():
+    catalogo = {i: _filme(i, keywords=(900,)) for i in range(1, 8)}
+    perfil = Profile(movies={
+        i: Entry(seen=True, rating=1, at=f"2026-08-0{i}") for i in range(1, 6)
+    })
+
+    titulos = [
+        montar_fileiras(
+            _ctx(catalogo, perfil, ("similar",), hoje=HOJE + timedelta(days=n))
+        )[0].title
+        for n in range(10)
+    ]
+
+    assert set(titulos[:5]) == {f"Porque você gostou de F{i}" for i in range(1, 6)}
+    assert titulos[:5] == titulos[5:]  # só repete depois de passar por todos
+
+
+def test_vibe_roda_em_ordem_sorteada_e_nao_alfabetica():
+    vibes = {f"v{i:02d}": [900] for i in range(20)}
+    catalogo = {i: _filme(i, keywords=(900,)) for i in (1, 2, 3)}
+
+    escolhidas = []
+    for n in range(20):
+        ctx = _ctx(catalogo, Profile(), ("vibe",), hoje=HOJE + timedelta(days=n))
+        titulo = montar_fileiras(replace(ctx, vibes=vibes))[0].title
+        escolhidas.append(titulo.removeprefix("Hoje a vibe é: "))
+
+    assert sorted(escolhidas) == sorted(vibes)  # todas antes de repetir
+    giro = escolhidas.index("v00")
+    assert escolhidas[giro:] + escolhidas[:giro] != sorted(vibes)
+
+
+def test_vibe_com_menos_de_tres_filmes_fica_fora_do_sorteio():
+    catalogo = {i: _filme(i, keywords=(900,)) for i in (1, 2, 3)}
+    catalogo[4] = _filme(4, keywords=(901,))
+    vibes = {"cheia": [900], "rala": [901]}
+
+    for n in range(6):
+        ctx = _ctx(catalogo, Profile(), ("vibe",), hoje=HOJE + timedelta(days=n))
+        (fileira,) = montar_fileiras(replace(ctx, vibes=vibes))
+        assert fileira.title == "Hoje a vibe é: cheia"
