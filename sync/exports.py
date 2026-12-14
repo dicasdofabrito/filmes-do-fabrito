@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import gzip
 import json
-from datetime import date
+from datetime import date, timedelta
 
 import httpx
 
@@ -38,6 +38,24 @@ async def baixar_export(
         if linha.strip():
             ids.add(json.loads(linha)["id"])
     return ids
+
+
+async def baixar_export_mais_recente(
+    dia: date, *, client: httpx.AsyncClient | None = None
+) -> set[int]:
+    """Baixa o export do dia ou, se ele ainda não saiu, o da véspera.
+
+    O TMDB só publica o export do dia por volta das 08:00 UTC. Quando o
+    cron do GitHub atrasa e a rodada começa depois da meia-noite UTC, o
+    arquivo de "hoje" ainda não existe e o servidor responde 403/404. Nesse
+    caso o export de ontem é o mais recente que há, e serve como base.
+    """
+    try:
+        return await baixar_export(dia, client=client)
+    except httpx.HTTPStatusError as erro:
+        if erro.response.status_code not in (403, 404):
+            raise
+        return await baixar_export(dia - timedelta(days=1), client=client)
 
 
 def ids_novos(hoje: set[int], ontem: set[int]) -> set[int]:

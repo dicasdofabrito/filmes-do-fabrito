@@ -5,7 +5,14 @@ from datetime import date
 import httpx
 import respx
 
-from sync.exports import baixar_export, ids_novos, url_export
+import pytest
+
+from sync.exports import (
+    baixar_export,
+    baixar_export_mais_recente,
+    ids_novos,
+    url_export,
+)
 
 
 def test_url_export_usa_o_formato_mes_dia_ano():
@@ -29,3 +36,22 @@ async def test_baixar_export_le_jsonl_comprimido():
 def test_ids_novos_devolve_apenas_a_diferenca():
     assert ids_novos({1, 2, 3}, {1, 2}) == {3}
     assert ids_novos({1}, {1, 2}) == set()
+
+
+@respx.mock
+async def test_export_mais_recente_cai_para_a_vespera_se_hoje_nao_saiu():
+    linhas = b"\n".join(json.dumps({"id": i}).encode() for i in (4, 5))
+    respx.get(url_export(date(2026, 12, 14))).mock(return_value=httpx.Response(404))
+    respx.get(url_export(date(2026, 12, 13))).mock(
+        return_value=httpx.Response(200, content=gzip.compress(linhas))
+    )
+
+    assert await baixar_export_mais_recente(date(2026, 12, 14)) == {4, 5}
+
+
+@respx.mock
+async def test_export_mais_recente_nao_engole_outros_erros():
+    respx.get(url_export(date(2026, 12, 14))).mock(return_value=httpx.Response(500))
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await baixar_export_mais_recente(date(2026, 12, 14))
