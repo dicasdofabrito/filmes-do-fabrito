@@ -20,7 +20,7 @@ from sync.catalog import escrever_catalogo, ler_catalogo, montar_filme
 from sync.config import Admissao, carregar_config
 from sync.discover import descobrir_fatiado
 from sync.enrich import buscar_detalhes
-from sync.exports import baixar_export, ids_novos
+from sync.exports import baixar_export, baixar_export_mais_recente, ids_novos
 from sync.profile import construir_gosto, ler_perfil
 from sync.score import pontuar
 from sync.shelves import Contexto, montar_fileiras
@@ -127,7 +127,7 @@ async def _ids_para_processar(
     if carga_inicial:
         return await _ids_carga_inicial(cliente, hoje, cfg_admissao), None
 
-    export_hoje = await baixar_export(hoje)
+    export_hoje = await baixar_export_mais_recente(hoje)
     caminho_ontem = raiz / "data" / "tmdb_ids_ontem.json.gz"
     if caminho_ontem.exists():
         with gzip.open(caminho_ontem, "rt", encoding="utf-8") as arquivo:
